@@ -6,253 +6,309 @@
 //  Copyright © 2016年 Jon Showing. All rights reserved.
 //
 
-import Foundation
 import UIKit
-import QuartzCore
 
-fileprivate struct JSMatrixConstants {
-    static let maxGlowLength: Int = 3 // Characters
-    static let minTrackLength: Int = 8 // Characters
-    static let maxTrackLength: Int = 40 // Characters
-    static let charactersSpacing: CGFloat = 0.0 // pixel
-    static let characterChangeRate = 0.9
-    static let firstDropShowTime = 1.0 // Time between the First drop and the later
-    
-    // Configurable
-    static let speed: TimeInterval = 0.1 // Seconds that new character pop up
-    static let newTrackComingLap: TimeInterval = 3
-    static let tracksSpacing: Int = 5
-}
+final class JSMatrixCodeRainView: UIView {
 
-fileprivate class JSMatrixTrack {
-    var glowLength: Int = 0
-    var fadeLength: Int = 0
-    var totalLength: Int{
-        didSet{
-            self.glowLength = Int(arc4random_uniform(UInt32(min(JSMatrixConstants.maxGlowLength, totalLength))))
-            let fadeLengthRange = totalLength - glowLength
-            self.fadeLength = Int(arc4random_uniform(UInt32(fadeLengthRange)))
-        }
-    }
-    var layer: JSMatrixTrackLayer
-    var characters: [String]
-    
-    func setupPulse(length: Int) {
-        self.layer.setupPulse(length: self.totalLength, fadeLength: self.fadeLength)
-        DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + Double(JSMatrixDataSource.maxNum + length) * JSMatrixDataSource.sharedDataSource.speed + Double(arc4random_uniform(UInt32(JSMatrixConstants.newTrackComingLap))) , execute: {
-            self.totalLength = Int(arc4random_uniform(UInt32(JSMatrixDataSource.maxNum - JSMatrixConstants.minTrackLength))) + JSMatrixConstants.minTrackLength
-            self.setupPulse(length: self.totalLength)
-        })
-    }
-    
-    @objc func changeCharacter(){
-        if arc4random_uniform(10) < UInt32(JSMatrixConstants.characterChangeRate * 10){
-            let randomIndex = Int(arc4random_uniform(UInt32(self.characters.count)))
-            self.layer.updateCharacter(JSMatrixDataSource.getCharacter(), atIndex: randomIndex)
-        }
-    }
-    
-    init(layer _layer: JSMatrixTrackLayer, length _length: Int, characters _characters: [String]) {
-        self.layer = _layer
-        self.characters = _characters
-        self.totalLength = _length
-        
-        Timer.scheduledTimer(timeInterval: 0.5, target: self,
-                             selector: #selector(self.changeCharacter),
-                             userInfo: nil, repeats: true)
-        
-        DispatchQueue.main.asyncAfter(deadline: DispatchTime.now() + JSMatrixConstants.firstDropShowTime + Double(arc4random_uniform(UInt32(JSMatrixDataSource.trackNum))) + Double(arc4random_uniform(UInt32(JSMatrixDataSource.sharedDataSource.newTrackComingLap)))) {
-            self.setupPulse(length: self.totalLength)
-        }
-    }
-}
+    // MARK: - Configurable Properties
 
-fileprivate class JSMatrixDataSource{
-    static let sharedDataSource: JSMatrixDataSource = JSMatrixDataSource()
-    
-    /// Max track number
-    static let trackNum: Int = Int(ceilf(Float(UIScreen.main.bounds.width / JSMatrixDataSource.characterSize.width)))
-    
-    /// Max character number vertically
-    static let maxNum: Int = Int(ceilf(Float(UIScreen.main.bounds.height / JSMatrixDataSource.characterSize.height)))
-    
-    /// Character set.
-    private static let characterSet = "abcdefghijklmnopqrstuvwxzyABCDEFGHIJKLMNOPQRSTUVWXYZ01234567890"
-    
-    /// Character size.
-    static let characterSize = "T".size(withAttributes: JSMatrixDataSource.getBrightnessAttributes(brightness: 1.0))
-    
-    /// Get One character.
-    static func getCharacter() -> String{
-        let randomNum = Int(arc4random_uniform(UInt32(characterSet.count)))
-        let randomIndex = characterSet.index(characterSet.startIndex, offsetBy: randomNum)
-        return String(characterSet[randomIndex])
+    @IBInspectable var dropInterval: Double = 0.15 {
+        didSet { dropInterval = max(0.016, dropInterval) }
     }
-    
-    /// Get characters for the given length.
-    static func getCharacter(length: Int) -> [String]{
-        var charArray: [String] = []
-        for _ in 0..<length {
-            charArray.append(getCharacter())
+    @IBInspectable var newTrackInterval: Double = 0.4 {
+        didSet { newTrackInterval = max(0.05, newTrackInterval) }
+    }
+    @IBInspectable var trackSpacing: Int = 5
+    @IBInspectable var fontSize: CGFloat = 17 {
+        didSet { setupFontAndMetrics() }
+    }
+
+    // MARK: - Internal Models
+
+    private struct Track {
+        let column: Int
+        let totalLength: Int
+        let glowLength: Int
+        let fadeLength: Int
+        var headRow: Int = 0
+
+        var tailRow: Int {
+            max(0, headRow - totalLength)
         }
-        return charArray
-    }
-    
-    /// A wrapper for the NSAttributedString attributes.
-    static func getBrightnessAttributes(brightness: CGFloat) -> [NSAttributedString.Key: Any]{
-        return [NSAttributedString.Key.foregroundColor: UIColor.init(hue: 127.0/360.0, saturation: 97.0/100.0, brightness: brightness, alpha: 1.0),
-                NSAttributedString.Key.font: UIFont(name: "Matrix Code NFI", size: 17)!,
-                NSAttributedString.Key.shadow: {
-                    let shadow = NSShadow()
-                    shadow.shadowBlurRadius = 2.0
-                    shadow.shadowColor = UIColor.init(white: 1.0, alpha: brightness)
-                    shadow.shadowOffset = CGSize.zero
-                    return shadow
-                    }()]
-    }
-    
-    var characters: [[String]] = []
-    var tracks: [JSMatrixTrack] = []
-    
-    var speed: TimeInterval = JSMatrixConstants.speed
-    var newTrackComingLap: TimeInterval = JSMatrixConstants.newTrackComingLap
-    var trackSpacing: Int = JSMatrixConstants.tracksSpacing
-    
-    func addTrack(track: JSMatrixTrack) {
-        tracks.append(track)
-    }
-    
-    init() {
-        for _ in 0..<(JSMatrixDataSource.trackNum + 1){
-            var track: [String] = []
-            for _ in 0..<JSMatrixDataSource.maxNum{
-                track.append(JSMatrixDataSource.getCharacter())
+
+        func brightness(at row: Int) -> CGFloat {
+            let distanceFromHead = headRow - row - 1
+            let raw = max(0, 1.0 - CGFloat(distanceFromHead) / CGFloat(totalLength))
+            if distanceFromHead < glowLength {
+                return min(1.0, raw * 1.2)
+            } else if distanceFromHead > totalLength - fadeLength {
+                return raw * 0.4
             }
-            characters.append(track)
-        }
-        
-        Timer.scheduledTimer(timeInterval: 0.02, target: self,
-                             selector: #selector(self.changeCharacter),
-                             userInfo: nil, repeats: true)
-    }
-    
-    @objc func changeCharacter(){
-        for track in 0..<JSMatrixDataSource.trackNum{
-            if arc4random_uniform(10) < UInt32(JSMatrixConstants.characterChangeRate * 10){
-                let randomNum = Int(arc4random_uniform(UInt32(JSMatrixDataSource.maxNum)))
-                let randomIndex = characters.index(0, offsetBy: randomNum)
-                characters[track][randomIndex] = JSMatrixDataSource.getCharacter()
-            }
+            return raw
         }
     }
-}
 
-fileprivate class JSMatrixTrackLayer: CALayer {
-    var trackNum: Int
-    lazy var layers: Array<CATextLayer> = []
-    
-    required init(trackNum _trackNum: Int) {
-        self.trackNum = _trackNum
-        
-        super.init()
-        
-        self.frame = CGRect(origin: CGPoint(x: CGFloat(_trackNum) * (JSMatrixDataSource.characterSize.width + 2.0), y: 0),
-                            size: CGSize(width: JSMatrixDataSource.characterSize.width, height: UIScreen.main.bounds.height))
-    }
-    
-    required init?(coder aDecoder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-    
-    func setupCharacters(characters: [String]) {
-        for i in 0..<characters.count{
-            let layer = CATextLayer()
-            let attrString = NSAttributedString(string: characters[i],
-                                                attributes: JSMatrixDataSource.getBrightnessAttributes(brightness: 1))
-            layer.string = attrString
-            layer.frame = CGRect(origin: CGPoint(x: 0, y: CGFloat(i) * JSMatrixDataSource.characterSize.height),
-                                 size: CGSize(width: self.frame.size.width,
-                                              height: JSMatrixDataSource.characterSize.height))
-            layer.opacity = 0
-            self.layers.append(layer)
-            self.addSublayer(layer)
-        }
-    }
-    
-    func updateCharacter(_ character: String, atIndex index: Int) {
-        let layer = self.layers[index]
-        layer.string = NSAttributedString(string: character,
-                                          attributes: JSMatrixDataSource.getBrightnessAttributes(brightness: 1))
-    }
-    
-    func setupPulse(length: Int, fadeLength: Int) {
-        // length = duration / speed -> duration = length * speed
-        for (index, layer) in layers.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(index) * JSMatrixDataSource.sharedDataSource.speed) {
-                let animation = CABasicAnimation(keyPath: "opacity")
-                animation.duration = Double(length) * JSMatrixDataSource.sharedDataSource.speed
-                animation.fillMode = CAMediaTimingFillMode.forwards
-                animation.fromValue = 1
-                animation.toValue = 0
-                animation.beginTime = CACurrentMediaTime()
-                animation.isRemovedOnCompletion = false
-                layer.add(animation, forKey: "opacity")
-            }
-        }
-    }
-}
+    // MARK: - Constants & Caches
 
-class JSMatrixCodeRainView: UIView {
-    fileprivate lazy var datasource: JSMatrixDataSource = JSMatrixDataSource.sharedDataSource
-    
-    fileprivate lazy var containerLayer: CALayer = {
-        $0.frame = self.bounds//.insetBy(dx: -200, dy: -200)
-        return $0
-    }(CALayer())
-    
-    @IBInspectable var speed: CGFloat = CGFloat(JSMatrixConstants.speed){
-        didSet{
-            datasource.speed = TimeInterval(speed)
-        }
-    }
-    @IBInspectable var newTrackComingLap: CGFloat = CGFloat(JSMatrixConstants.newTrackComingLap){
-        didSet{
-            datasource.newTrackComingLap = TimeInterval(newTrackComingLap)
-        }
-    }
-    @IBInspectable var trackSpacing: Int = JSMatrixConstants.tracksSpacing{
-        didSet{
-            datasource.trackSpacing = trackSpacing
-        }
-    }
-    
+    private static let characters: [String] = Array(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    ).map { String($0) }
+
+    private static let brightnessSteps = 12
+    private static let maxGlowLength = 3
+    private static let minTrackLength = 8
+    private static let characterChangeRate = 0.9
+    private static let characterChangeInterval: TimeInterval = 0.05
+
+    private var font: UIFont = .monospacedSystemFont(ofSize: 17, weight: .regular)
+    private var characterSize: CGSize = .zero
+    private var columnWidth: CGFloat = 0
+    private var columnCount: Int = 0
+    private var rowCount: Int = 0
+
+    /// 预缓存不同亮度档位的文本属性，避免每帧重复创建 UIColor / NSShadow
+    private var attributesCache: [[NSAttributedString.Key: Any]] = []
+
+    // MARK: - State
+
+    private var grid: [[String]] = []
+    private var tracks: [Track] = []
+
+    private var displayLink: CADisplayLink?
+    private var lastTimestamp: CFTimeInterval = 0
+    private var dropAccumulator: TimeInterval = 0
+    private var spawnAccumulator: TimeInterval = 0
+    private var flickerAccumulator: TimeInterval = 0
+    private var hasStartedSpawning = false
+
+    // MARK: - Lifecycle
+
     override init(frame: CGRect) {
         super.init(frame: frame)
-        
-        self.backgroundColor = UIColor.black
-        self.layer.addSublayer(containerLayer)
-        self.fillTracks()
+        commonInit()
     }
-    
-    required init?(coder aDecoder: NSCoder) {
-        super.init(coder: aDecoder)
-        
-        self.backgroundColor = UIColor.black
-        self.layer.addSublayer(containerLayer)
-        self.fillTracks()
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
     }
-    
-    func fillTracks() {
-        for i in 0..<JSMatrixDataSource.trackNum{
-            let layer = JSMatrixTrackLayer(trackNum: i)
-            let characters = JSMatrixDataSource.getCharacter(length: JSMatrixDataSource.maxNum)
-            layer.setupCharacters(characters: characters)
-            containerLayer.addSublayer(layer)
-            let newTrack = JSMatrixTrack(layer: layer,
-                                         length: Int(arc4random_uniform(UInt32(JSMatrixDataSource.maxNum - JSMatrixConstants.minTrackLength))) + JSMatrixConstants.minTrackLength,
-                                         characters: characters)
-            JSMatrixDataSource.sharedDataSource.addTrack(track: newTrack)
+
+    deinit {
+        stopAnimation()
+    }
+
+    private func commonInit() {
+        backgroundColor = .black
+        isOpaque = true
+        setupFontAndMetrics()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        rebuildGridIfNeeded()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            startAnimation()
+        } else {
+            stopAnimation()
         }
     }
-    
+
+    // MARK: - Setup & Caching
+
+    private func setupFontAndMetrics() {
+        font = UIFont(name: "Matrix Code NFI", size: fontSize)
+            ?? UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+
+        attributesCache = (0...Self.brightnessSteps).map { step in
+            let brightness = CGFloat(step) / CGFloat(Self.brightnessSteps)
+            let shadow = NSShadow()
+            shadow.shadowBlurRadius = 2.0
+            shadow.shadowColor = UIColor(white: 1.0, alpha: brightness)
+            shadow.shadowOffset = .zero
+
+            return [
+                .foregroundColor: UIColor(
+                    hue: 127.0 / 360.0,
+                    saturation: 0.97,
+                    brightness: brightness,
+                    alpha: 1.0
+                ),
+                .font: font,
+                .shadow: shadow
+            ]
+        }
+
+        let sampleSize = ("T" as NSString).size(withAttributes: [.font: font])
+        characterSize = CGSize(width: ceil(sampleSize.width), height: ceil(sampleSize.height))
+        columnWidth = characterSize.width + 2.0
+        rebuildGridIfNeeded()
+    }
+
+    private func rebuildGridIfNeeded() {
+        guard bounds.width > 0, bounds.height > 0, columnWidth > 0, characterSize.height > 0 else {
+            return
+        }
+
+        let newColumns = Int(ceil(bounds.width / columnWidth))
+        let newRows = Int(ceil(bounds.height / characterSize.height))
+        guard newColumns != columnCount || newRows != rowCount else { return }
+
+        columnCount = newColumns
+        rowCount = newRows
+        grid = (0..<columnCount).map { _ in
+            (0..<rowCount).map { _ in Self.randomCharacter() }
+        }
+        tracks.removeAll()
+        hasStartedSpawning = false
+    }
+
+    private static func randomCharacter() -> String {
+        characters.randomElement() ?? "0"
+    }
+
+    // MARK: - Animation Loop
+
+    private func startAnimation() {
+        guard displayLink == nil else { return }
+        lastTimestamp = 0
+        dropAccumulator = 0
+        spawnAccumulator = 0
+        flickerAccumulator = 0
+
+        if tracks.isEmpty && columnCount > 0 {
+            spawnTrack(at: columnCount / 2)
+        }
+
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func stopAnimation() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard columnCount > 0, rowCount > 0 else { return }
+
+        if lastTimestamp == 0 {
+            lastTimestamp = link.timestamp
+            return
+        }
+
+        // 防止切后台返回后 dt 过大导致跳帧异常
+        let dt = min(link.timestamp - lastTimestamp, 0.1)
+        lastTimestamp = link.timestamp
+
+        var needsRedraw = false
+
+        // 1. 字符随机闪烁
+        flickerAccumulator += dt
+        if flickerAccumulator >= Self.characterChangeInterval {
+            flickerAccumulator = 0
+            flickerCharacters()
+            needsRedraw = true
+        }
+
+        // 2. 轨迹下落与回收
+        dropAccumulator += dt
+        if dropAccumulator >= dropInterval {
+            dropAccumulator -= dropInterval
+            advanceTracks()
+            needsRedraw = true
+        }
+
+        // 3. 生成新轨迹
+        spawnAccumulator += dt
+        let spawnThreshold = hasStartedSpawning ? newTrackInterval : 2.0
+        if spawnAccumulator >= spawnThreshold {
+            spawnAccumulator = 0
+            hasStartedSpawning = true
+            if let column = availableColumns().randomElement() {
+                spawnTrack(at: column)
+                needsRedraw = true
+            }
+        }
+
+        if needsRedraw {
+            setNeedsDisplay()
+        }
+    }
+
+    // MARK: - State Updates
+
+    private func flickerCharacters() {
+        for col in 0..<columnCount {
+            if Double.random(in: 0..<1) < Self.characterChangeRate {
+                let row = Int.random(in: 0..<rowCount)
+                grid[col][row] = Self.randomCharacter()
+            }
+        }
+    }
+
+    private func advanceTracks() {
+        for index in tracks.indices {
+            tracks[index].headRow += 1
+        }
+        // 自动回收已完全离开屏幕的轨迹
+        tracks.removeAll { $0.tailRow >= rowCount }
+    }
+
+    private func availableColumns() -> [Int] {
+        var blocked = Set<Int>()
+        for track in tracks where track.tailRow <= trackSpacing {
+            blocked.insert(track.column)
+        }
+        return (0..<columnCount).filter { !blocked.contains($0) }
+    }
+
+    private func spawnTrack(at column: Int) {
+        let maxLength = max(Self.minTrackLength, rowCount)
+        let length = Int.random(in: Self.minTrackLength...maxLength)
+        let glowLength = Int.random(in: 0...min(Self.maxGlowLength, length))
+        let fadeRange = max(0, length - glowLength)
+        let fadeLength = fadeRange > 0 ? Int.random(in: 0..<fadeRange) : 0
+
+        tracks.append(Track(
+            column: column,
+            totalLength: length,
+            glowLength: glowLength,
+            fadeLength: fadeLength
+        ))
+    }
+
+    // MARK: - Rendering
+
+    override func draw(_ rect: CGRect) {
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+
+        context.setFillColor(UIColor.black.cgColor)
+        context.fill(rect)
+
+        for track in tracks {
+            guard track.column < columnCount else { continue }
+            let colChars = grid[track.column]
+            let startRow = max(0, track.tailRow)
+            let endRow = min(track.headRow, rowCount)
+            guard startRow < endRow else { continue }
+
+            let x = CGFloat(track.column) * columnWidth
+            for row in startRow..<endRow {
+                let y = CGFloat(row) * characterSize.height
+                let brightness = track.brightness(at: row)
+                let cacheIndex = min(
+                    Self.brightnessSteps,
+                    max(0, Int(round(brightness * CGFloat(Self.brightnessSteps))))
+                )
+                let drawRect = CGRect(x: x, y: y, width: characterSize.width, height: characterSize.height)
+                (colChars[row] as NSString).draw(in: drawRect, withAttributes: attributesCache[cacheIndex])
+            }
+        }
+    }
 }
+
