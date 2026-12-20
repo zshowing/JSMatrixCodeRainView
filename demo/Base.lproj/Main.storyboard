@@ -89,10 +89,10 @@
                             <userDefinedRuntimeAttribute type="number" keyPath="trackSpacing">
                                 <integer key="value" value="5"/>
                             </userDefinedRuntimeAttribute>
-                            <userDefinedRuntimeAttribute type="number" keyPath="newTrackComingLap">
+                            <userDefinedRuntimeAttribute type="number" keyPath="newTrackInterval">
                                 <real key="value" value="0.40000000000000002"/>
                             </userDefinedRuntimeAttribute>
-                            <userDefinedRuntimeAttribute type="number" keyPath="speed">
+                            <userDefinedRuntimeAttribute type="number" keyPath="dropInterval">
                                 <real key="value" value="0.10000000000000001"/>
                             </userDefinedRuntimeAttribute>
                         </userDefinedRuntimeAttributes>

@@ -164,6 +164,11 @@ final class JSMatrixCodeRainView: UIView {
         }
         tracks.removeAll()
         hasStartedSpawning = false
+        spawnAccumulator = 0
+        if displayLink != nil {
+            spawnTrack(at: columnCount / 2)
+            setNeedsDisplay()
+        }
     }
 
     private static func randomCharacter() -> String {
